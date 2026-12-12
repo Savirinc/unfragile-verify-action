@@ -1,0 +1,60 @@
+name: Unfragile Verify
+description: Checks the MCP servers and AI tools a repository installs or configures against Unfragile's index, and fails on a flagged one.
+author: Unfragile
+branding:
+  icon: search
+  color: gray-dark
+inputs:
+  targets:
+    description: "Packages to check, one per line: npm:name, pypi:name or mcp:name."
+    required: false
+    default: ""
+  config-files:
+    description: "MCP config files to read, one path per line, inside the repository. Empty reads .mcp.json, .vscode/mcp.json, .cursor/mcp.json and gemini-extension.json when they exist."
+    required: false
+    default: ""
+  fail-on:
+    description: "flagged (default) or unverified."
+    required: false
+    default: flagged
+  allow-unverified:
+    description: "true turns a check that could not run into a warning. A flagged package still fails."
+    required: false
+    default: "false"
+  api-key:
+    description: "Optional Unfragile API key, for higher limits."
+    required: false
+    default: ""
+  version:
+    description: "The exact @unfragile/mcp-server version used for the check."
+    required: false
+    default: 0.13.3
+outputs:
+  verdicts:
+    description: "JSON list of target, verdict and reason."
+    value: ${{ steps.verify.outputs.verdicts }}
+  flagged:
+    description: "How many targets were flagged."
+    value: ${{ steps.verify.outputs.flagged }}
+  unverified:
+    description: "How many targets we have not checked yet (unverified)."
+    value: ${{ steps.verify.outputs.unverified }}
+  unchecked:
+    description: "How many config entries were not checked."
+    value: ${{ steps.verify.outputs.unchecked }}
+  could_not_check:
+    description: "How many checks could not run."
+    value: ${{ steps.verify.outputs.could_not_check }}
+runs:
+  using: composite
+  steps:
+    - id: verify
+      shell: bash
+      run: node "$GITHUB_ACTION_PATH/src/run.mjs"
+      env:
+        INPUT_TARGETS: ${{ inputs.targets }}
+        INPUT_CONFIG_FILES: ${{ inputs.config-files }}
+        INPUT_FAIL_ON: ${{ inputs.fail-on }}
+        INPUT_ALLOW_UNVERIFIED: ${{ inputs.allow-unverified }}
+        INPUT_API_KEY: ${{ inputs.api-key }}
+        INPUT_VERSION: ${{ inputs.version }}

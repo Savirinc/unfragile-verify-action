@@ -1,0 +1,19 @@
+# Runs the Action from GitHub's own runners, with no key, to see whether the check works from their shared addresses.
+# Started by hand. The targets are two public packages.
+name: runner-check
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  keyless:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./
+        with:
+          targets: |
+            npm:@modelcontextprotocol/server-postgres
+            npm:postmark-mcp
+          fail-on: unverified
+        continue-on-error: true

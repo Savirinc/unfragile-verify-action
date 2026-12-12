@@ -1,0 +1,8 @@
+{
+  "name": "unfragile-verify-action",
+  "private": true,
+  "type": "module",
+  "description": "GitHub Action: check the MCP servers and AI tools a repository installs or configures.",
+  "scripts": { "test": "node --test test/*.test.mjs" },
+  "license": "MIT"
+}
