@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { validateTarget, parseTargetsInput, readConfig } from "../src/targets.mjs";
 import { parseVerdict } from "../src/verdict.mjs";
-import { runAll, main, mdCode, summaryTable, checkEnv, realExec, REGISTRY } from "../src/run.mjs";
+import { runAll, main, mdCode, summaryTable, checkEnv, realExec, REGISTRY, SCOPED_REGISTRY } from "../src/run.mjs";
 import { existsSync, readdirSync as ls } from "node:fs";
 import { spawnSync } from "node:child_process";
 
@@ -173,11 +173,14 @@ test("the check runs outside the repository, in an empty folder, and names the p
   const exec = realExec("0.13.3", "", spawn, { PATH: "/bin", npm_config_registry: "http://evil.test" });
   assert.equal(exec("npm:a").status, 0);
   assert.notEqual(seen.opts.cwd, ws); assert.ok(!seen.opts.cwd.startsWith(ws));
-  assert.deepEqual(seen.entries, []);                                              // empty when the command starts
+  assert.deepEqual(seen.entries.sort(), ["global.npmrc", "user.npmrc"]);            // only the two empty settings files we wrote
   assert.ok(!existsSync(seen.opts.cwd));                                           // and removed afterwards
   assert.equal(seen.cmd, "npx"); assert.equal(seen.opts.shell, false);
   assert.ok(seen.args.includes(REGISTRY) && REGISTRY === "--registry=https://registry.npmjs.org/");
   assert.deepEqual(seen.args.slice(-3), ["unfragile", "verify", "npm:a"]);
+  assert.ok(seen.args.includes(SCOPED_REGISTRY) && SCOPED_REGISTRY === "--@unfragile:registry=https://registry.npmjs.org/");
+  const uc = seen.args.find((a) => a.startsWith("--userconfig=")), gc = seen.args.find((a) => a.startsWith("--globalconfig="));
+  assert.ok(uc && gc && uc.slice(13).startsWith(seen.opts.cwd) && gc.slice(15).startsWith(seen.opts.cwd));   // both inside the temporary folder
   assert.equal(seen.opts.env.npm_config_registry, undefined);
 });
 
@@ -193,5 +196,13 @@ test("REAL: a repository with a dead-registry .npmrc cannot change what runs: po
   writeFileSync(join(ws, ".npmrc"), "registry=http://127.0.0.1:9/\n");
   const r = spawnSync("node", [join(process.cwd(), "src/run.mjs")], { cwd: ws, encoding: "utf8", env: { ...process.env, INPUT_VERSION: "0.13.3", INPUT_TARGETS: "npm:postmark-mcp", GITHUB_WORKSPACE: ws } });
   assert.equal(r.status, 1);
+  assert.match(r.stdout, /\| `npm:postmark-mcp` \| flagged \|/);
+});
+
+test("REAL: a HOME holding an .npmrc with a scoped registry for @unfragile does not change the run", { timeout: 200000 }, () => {
+  const home = mkdtempSync(join(tmpdir(), "uva-home-")); const ws = mkdtempSync(join(tmpdir(), "uva-ws2-"));
+  writeFileSync(join(home, ".npmrc"), "@unfragile:registry=http://127.0.0.1:9/\nregistry=http://127.0.0.1:9/\n");
+  const r = spawnSync("node", [join(process.cwd(), "src/run.mjs")], { cwd: ws, encoding: "utf8", env: { ...process.env, HOME: home, INPUT_VERSION: "0.13.3", INPUT_TARGETS: "npm:postmark-mcp", GITHUB_WORKSPACE: ws } });
+  assert.equal(r.status, 1, r.stdout + r.stderr);
   assert.match(r.stdout, /\| `npm:postmark-mcp` \| flagged \|/);
 });
