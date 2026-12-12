@@ -60,20 +60,25 @@ function fromLauncher(command, args) {
 }
 
 /** The MCP servers one config file names. Plain launcher lines become targets; a remote URL or another program is listed
- *  as not checked; anything that looks like a launcher but cannot be read is "unreadable" and fails the run. */
+ *  as not checked; anything that looks like a launcher but cannot be read is "unreadable" and fails the run. A file can
+ *  hold both `mcpServers` and `servers` (VS Code reads `servers`): both are read, so neither can hide the other. An entry
+ *  that has a command is read by its command, whatever else it holds. */
 export function readConfig(file, text) {
   let doc;
   try { doc = JSON.parse(text); } catch { return { targets: [], unchecked: [{ from: file, kind: "unreadable", why: "not valid JSON (comments are not read)" }] }; }
-  const servers = doc && typeof doc === "object" ? (doc.mcpServers ?? doc.servers) : undefined;
-  if (servers === undefined) return { targets: [], unchecked: [] };
-  if (!servers || typeof servers !== "object" || Array.isArray(servers)) return { targets: [], unchecked: [{ from: file, kind: "unreadable", why: "the servers entry is not an object" }] };
+  if (!doc || typeof doc !== "object") return { targets: [], unchecked: [] };
   const targets = [], unchecked = [];
-  for (const [name, e] of Object.entries(servers)) {
-    const from = `${file}: ${name}`;
-    if (!e || typeof e !== "object") { unchecked.push({ from, kind: "unreadable", why: "entry is not an object" }); continue; }
-    if (typeof e.url === "string" || typeof e.httpUrl === "string") { unchecked.push({ from, kind: "remote", why: "remote server URL" }); continue; }
-    const r = fromLauncher(e.command, e.args ?? []);
-    if (r.target) targets.push({ target: r.target, from }); else unchecked.push({ from, kind: r.kind, why: r.why });
+  for (const key of ["mcpServers", "servers"]) {
+    const servers = doc[key];
+    if (servers === undefined) continue;
+    if (!servers || typeof servers !== "object" || Array.isArray(servers)) { unchecked.push({ from: `${file}: ${key}`, kind: "unreadable", why: "the servers entry is not an object" }); continue; }
+    for (const [name, e] of Object.entries(servers)) {
+      const from = `${file}: ${key}.${name}`;
+      if (!e || typeof e !== "object") { unchecked.push({ from, kind: "unreadable", why: "entry is not an object" }); continue; }
+      if (e.command === undefined && (typeof e.url === "string" || typeof e.httpUrl === "string")) { unchecked.push({ from, kind: "remote", why: "remote server URL" }); continue; }
+      const r = fromLauncher(e.command, e.args ?? []);
+      if (r.target) targets.push({ target: r.target, from }); else unchecked.push({ from, kind: r.kind, why: r.why });
+    }
   }
   return { targets, unchecked };
 }

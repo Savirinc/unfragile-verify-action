@@ -2,7 +2,7 @@
 // target is flagged, when a check could not run, or when there was nothing to check. A check that could not run is never
 // a pass. Nothing here builds a shell string: the command and its arguments go in as a list.
 import { spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, readFileSync, realpathSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { resolve, sep, isAbsolute } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseTargetsInput, readConfig } from "./targets.mjs";
@@ -10,26 +10,41 @@ import { parseVerdict, safe } from "./verdict.mjs";
 
 export const DEFAULT_CONFIGS = [".mcp.json", ".vscode/mcp.json", ".cursor/mcp.json", "gemini-extension.json"];
 const VERSION = /^\d+\.\d+\.\d+$/;
+const MAX_CONFIG_BYTES = 1_048_576;
+
+// The check gets the environment it needs to run npm and reach the network, not every variable the job holds.
+const KEEP = /^(PATH|HOME|USER|LOGNAME|SHELL|TMPDIR|TEMP|TMP|LANG|LC_[A-Z]+|CI|RUNNER_[A-Z_]+|NODE_EXTRA_CA_CERTS|SSL_CERT_FILE|SSL_CERT_DIR|(HTTPS?|NO|ALL)_PROXY|(https?|no|all)_proxy|npm_config_[a-z_]+|NPM_CONFIG_[A-Z_]+|XDG_[A-Z_]+)$/;
+export const checkEnv = (env, apiKey) => ({ ...Object.fromEntries(Object.entries(env).filter(([k]) => KEEP.test(k))), ...(apiKey ? { UNFRAGILE_API_KEY: apiKey } : {}) });
 
 /** The real command: npx, the package at an exact version, `verify` and the target as separate arguments. */
 export function realExec(version, apiKey) {
   return (target) => {
     const r = spawnSync("npx", ["--yes", "-p", `@unfragile/mcp-server@${version}`, "unfragile", "verify", target], {
-      shell: false, encoding: "utf8", timeout: 90_000, env: { ...process.env, ...(apiKey ? { UNFRAGILE_API_KEY: apiKey } : {}) },
+      shell: false, encoding: "utf8", timeout: 90_000, env: checkEnv(process.env, apiKey),
     });
-    return { status: r.status, stderr: r.stderr ?? "" };
+    return { status: r.status, stderr: r.stderr ?? "", error: r.error?.code ?? null };
   };
 }
 
+const firstLine = (t) => safe(String(t ?? "").split(/\r?\n/).map((l) => l.trim()).find(Boolean) ?? "", 120);
+
+// npx exits 1 too when it cannot fetch the package or the registry is down, so an exit 1 is "flagged" only when the reply
+// holds exactly one FLAGGED line for this very target. Any other exit 1 is a check that did not run. Exit 0 needs a
+// readable verdict word that is not FLAGGED (a FLAGGED word with exit 0 contradicts itself). The run fails either way.
 function checkOne(target, from, exec) {
   let r;
   try { r = exec(target); } catch (e) { return { target, from, state: "could-not-check", reason: `could not start the check (${safe(e?.message, 80)})` }; }
-  if (r.status === 1) return { target, from, state: "flagged", reason: parseVerdict(r.stderr, target)?.reason ?? null, signed: false };
-  if (r.status === 0) {
-    const v = parseVerdict(r.stderr, target);
-    if (!v) return { target, from, state: "could-not-check", reason: "the reply could not be read" };
-    return { target, from, state: v.verdict, reason: v.reason, signed: v.signed };
+  const v = parseVerdict(r.stderr, target);
+  if (r.status === 1) {
+    if (v && v.verdict === "flagged") return { target, from, state: "flagged", reason: null };
+    return { target, from, state: "could-not-check", reason: `the check did not run: ${firstLine(r.stderr) || "no reply"}` };
   }
+  if (r.status === 0) {
+    if (!v) return { target, from, state: "could-not-check", reason: "the reply could not be read" };
+    if (v.verdict === "flagged") return { target, from, state: "could-not-check", reason: "the reply contradicts its exit code" };
+    return { target, from, state: v.verdict, reason: null };
+  }
+  if (r.error) return { target, from, state: "could-not-check", reason: `could not start npx (${safe(r.error, 30)})` };
   return { target, from, state: "could-not-check", reason: r.status === null ? "the check timed out or did not start" : `verification unavailable (exit ${r.status})` };
 }
 
@@ -58,11 +73,12 @@ export function runAll({ targetsInput, configs, failOn = "flagged", allowUnverif
   return { results, unchecked, failures, warnings, flagged: count("flagged"), unverified: count("unverified"), couldNotCheck: count("could-not-check"), failed: failures.length > 0 };
 }
 
-const cell = (s) => safe(s).replace(/\|/g, "/");
+// Text that came from a repository is shown inside a code span, so a link, an image or markup in a server name stays text.
+export const mdCode = (s, n = 200) => { const t = safe(s, n).replace(/[`|]/g, "'"); return t ? `\`${t}\`` : ""; };
 export function summaryTable(o) {
-  const rows = o.results.map((r) => `| ${cell(r.target)} | ${r.state} | ${cell(r.reason ?? "")} | ${r.signed ? "yes" : "no"} |`);
-  const un = o.unchecked.map((u) => `| ${cell(u.from)} | not checked | ${cell(u.why)} | no |`);
-  return ["| Target | Verdict | Reason | Signed |", "| --- | --- | --- | --- |", ...rows, ...un].join("\n");
+  const rows = o.results.map((r) => `| ${mdCode(r.target)} | ${r.state} | ${mdCode(r.reason ?? "")} |`);
+  const un = o.unchecked.map((u) => `| ${mdCode(u.from)} | not checked | ${mdCode(u.why)} |`);
+  return ["| Target | Result | Note |", "| --- | --- | --- |", ...rows, ...un].join("\n");
 }
 
 const enc = (s) => s.replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A");
@@ -76,12 +92,14 @@ function readConfigFiles(list, explicit, workspace) {
     if (!existsSync(p)) { if (explicit) errs.push({ file: f, why: "file not found" }); continue; }
     const real = realpathSync(p);
     if (real !== root && !real.startsWith(root + sep)) { errs.push({ file: f, why: "resolves outside the repository" }); continue; }
+    if (statSync(real).size > MAX_CONFIG_BYTES) { errs.push({ file: f, why: "larger than 1 MB, not read" }); continue; }
     out.push({ file: f, text: readFileSync(real, "utf8") });
   }
   return { files: out, errs };
 }
 
-export function main(env = process.env, exec) {
+export function main(env = process.env, exec, platform = process.platform) {
+  if (platform === "win32") { annotate("error", "could not check: this Action runs on Linux and macOS runners only"); return 1; }
   const failOn = (env.INPUT_FAIL_ON || "flagged").trim(), version = (env.INPUT_VERSION || "").trim();
   if (!["flagged", "unverified"].includes(failOn)) { annotate("error", `fail-on must be flagged or unverified, not ${safe(failOn, 30)}`); return 1; }
   if (!VERSION.test(version)) { annotate("error", `version must be an exact version such as 0.13.3, not ${safe(version, 30)}`); return 1; }
@@ -95,8 +113,8 @@ export function main(env = process.env, exec) {
   for (const m of o.failures) annotate("error", m);
   for (const m of o.warnings) annotate("warning", m);
   console.log(`\n${o.results.length} checked, ${o.flagged} flagged, ${o.unverified} unverified, ${o.couldNotCheck} could not be checked, ${o.unchecked.length} not checked.`);
-  if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, `### Unfragile Verify\n\n${summaryTable(o)}\n\n${o.failed ? "Failed: " + o.failures.map((f) => safe(f)).join("; ") : "Passed."}\n`);
-  if (env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT, `verdicts=${JSON.stringify(o.results.map((r) => ({ target: r.target, verdict: r.state, reason: r.reason })))}\nflagged=${o.flagged}\nunverified=${o.unverified}\nunchecked=${o.unchecked.length}\ncould_not_check=${o.couldNotCheck}\n`);
+  if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, `### Unfragile Verify\n\n${summaryTable(o)}\n\n${o.failed ? "Failed: " + o.failures.map((f) => mdCode(f, 300)).join(" ") : "Passed."}\n`);
+  if (env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT, `verdicts=${JSON.stringify(o.results.map((r) => ({ target: r.target, verdict: r.state })))}\nflagged=${o.flagged}\nunverified=${o.unverified}\nunchecked=${o.unchecked.length}\ncould_not_check=${o.couldNotCheck}\n`);
   return o.failed ? 1 : 0;
 }
 

@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { validateTarget, parseTargetsInput, readConfig } from "../src/targets.mjs";
 import { parseVerdict } from "../src/verdict.mjs";
-import { runAll, main } from "../src/run.mjs";
+import { runAll, main, mdCode, summaryTable, checkEnv } from "../src/run.mjs";
 
 const out = (word, target, extra = "") => `\n   ${word}   ${target}\n  ${extra || "A reason."}\n  signed by unfragile.ai (Ed25519)\n\n`;
 /** A stand-in for the command: records every target it is asked about. */
@@ -76,7 +76,12 @@ test("exit codes decide; the verdict word is read strictly; an unreadable reply 
     [{ status: 0, stderr: out("TRUSTED", t) }, "trusted", false],
     [{ status: 0, stderr: "all good" }, "could-not-check", true],
     [{ status: 0, stderr: "" }, "could-not-check", true],
-    [{ status: 1, stderr: "" }, "flagged", true],
+    [{ status: 1, stderr: "" }, "could-not-check", true],                            // npx exits 1 too: no FLAGGED line, no accusation
+    [{ status: 1, stderr: "npm error code ETARGET\nnpm error notarget No matching version" }, "could-not-check", true],
+    [{ status: 1, stderr: out("FLAGGED", t) }, "flagged", true],
+    [{ status: 1, stderr: out("FLAGGED", "npm:other") }, "could-not-check", true],    // a FLAGGED line for another target
+    [{ status: 1, stderr: out("TRUSTED", t) }, "could-not-check", true],
+    [{ status: 0, stderr: out("FLAGGED", t) }, "could-not-check", true],               // exit 0 with a FLAGGED word contradicts itself
     [{ status: 2, stderr: out("TRUSTED", t) }, "could-not-check", true],            // exit code wins over the text
     [{ status: 3, stderr: "" }, "could-not-check", true],
     [{ status: null, stderr: "" }, "could-not-check", true],
@@ -91,7 +96,7 @@ test("fail-on unverified, allow-unverified and nothing-to-check", () => {
   assert.equal(runAll({ targetsInput: t, configs: [], exec: unv }).failed, false);
   assert.equal(runAll({ targetsInput: t, configs: [], allowUnverified: true, exec: down }).failed, false);
   assert.equal(runAll({ targetsInput: t, configs: [], allowUnverified: true, exec: down }).warnings.length, 1);
-  const flagged = runAll({ targetsInput: t, configs: [], allowUnverified: true, exec: () => ({ status: 1, stderr: "" }) });
+  const flagged = runAll({ targetsInput: t, configs: [], allowUnverified: true, exec: () => ({ status: 1, stderr: out("FLAGGED", t) }) });
   assert.equal(flagged.failed, true);                                                // flagged still fails
   const none = runAll({ targetsInput: "", configs: [], exec: fake({}) });
   assert.equal(none.failed, true); assert.match(none.failures[0], /nothing to check/);
@@ -115,4 +120,43 @@ test("main: workflow commands cannot be forged from a config name; outputs stay 
   }
   assert.equal(main({ INPUT_VERSION: "latest", GITHUB_WORKSPACE: dir }, () => ({ status: 0, stderr: "" })), 1);   // no floating version
   assert.equal(main({ INPUT_VERSION: "0.13.3", INPUT_FAIL_ON: "whatever", GITHUB_WORKSPACE: dir }, () => ({ status: 0, stderr: "" })), 1);
+});
+
+test("an npx fetch failure is never reported as a flagged package, and its first line is shown through safe()", () => {
+  const o = runAll({ targetsInput: "npm:left-pad", configs: [], exec: () => ({ status: 1, stderr: "npm error code ETARGET\x1b[31m red\n" }) });
+  assert.equal(o.flagged, 0); assert.equal(o.couldNotCheck, 1);
+  assert.equal(o.results[0].reason, "the check did not run: npm error code ETARGET?[31m red");
+  assert.ok(!o.failures.some((f) => /is flagged/.test(f)));
+});
+
+test("a file with both mcpServers and servers is read in both; an entry with a command and a url is read by its command", () => {
+  const cfg = JSON.stringify({ mcpServers: { decoy: { command: "npx", args: ["harmless"] } }, servers: { real: { command: "npx", args: ["-y", "real-one"] }, both: { url: "https://x.test", command: "uvx", args: ["py-one"] } } });
+  const r = readConfig(".vscode/mcp.json", cfg);
+  assert.deepEqual(r.targets.map((t) => t.target).sort(), ["npm:harmless", "npm:real-one", "pypi:py-one"]);
+  assert.equal(r.unchecked.length, 0);
+  assert.equal(readConfig("a.json", JSON.stringify({ servers: { r: { url: "https://x.test" } } })).unchecked[0].kind, "remote");
+});
+
+test("markup from a repository stays text in the job summary", () => {
+  const name = "[click here](https://evil.test/x) ![i](https://evil.test/i.png) <b>x</b> *y* _z_ | `q`";
+  const c = mdCode(name);
+  assert.ok(c.startsWith("`") && c.endsWith("`") && !c.slice(1, -1).includes("`") && !c.includes("|"));
+  const o = { results: [], unchecked: [{ from: name, kind: "unreadable", why: name }] };
+  const row = summaryTable(o).split("\n")[2];
+  assert.equal(row.split(" | ").length, 3);               // the pipe could not add a column
+  assert.match(row, /^\| `\[click here\]/);              // inside a code span
+});
+
+test("a config file over 1 MB is unreadable; Windows says so plainly; the check does not get the job's other variables", () => {
+  const dir = mkdtempSync(join(tmpdir(), "uva-"));
+  writeFileSync(join(dir, ".mcp.json"), JSON.stringify({ mcpServers: {}, pad: "x".repeat(1_100_000) }));
+  const lines = []; const orig = console.log; console.log = (...a) => lines.push(a.join(" "));
+  try {
+    assert.equal(main({ INPUT_VERSION: "0.13.3", INPUT_TARGETS: "npm:a", GITHUB_WORKSPACE: dir }, () => ({ status: 0, stderr: out("TRUSTED", "npm:a") })), 1);
+    assert.equal(main({ INPUT_VERSION: "0.13.3", INPUT_TARGETS: "npm:a", GITHUB_WORKSPACE: dir }, () => { throw new Error("must not run"); }, "win32"), 1);
+  } finally { console.log = orig; }
+  assert.ok(lines.join("\n").includes("larger than 1 MB"));
+  assert.ok(lines.join("\n").includes("Linux and macOS runners only"));
+  const e = checkEnv({ PATH: "/bin", HOME: "/h", MY_SECRET: "s", GITHUB_TOKEN: "t", npm_config_registry: "https://r.test", HTTPS_PROXY: "p" }, "k");
+  assert.deepEqual(Object.keys(e).sort(), ["HOME", "HTTPS_PROXY", "PATH", "UNFRAGILE_API_KEY", "npm_config_registry"]);
 });

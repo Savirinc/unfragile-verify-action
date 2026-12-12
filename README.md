@@ -25,7 +25,7 @@ Pin the Action to a full commit SHA, as you would any third-party action. It nee
 - **`targets`**: one per line, as `npm:name`, `pypi:name` or `mcp:name`.
 - **`config-files`**: MCP config files to read, one path per line, inside the repository. When empty it reads `.mcp.json`, `.vscode/mcp.json`, `.cursor/mcp.json` and `gemini-extension.json` where they exist.
 
-From a config file it reads only plain launcher lines: `npx [-y] <package>`, `uvx <package>` and `pipx run <package>`. The package is checked, not the version. A remote server URL, or a program that is not one of these launchers, is listed as not checked. A launcher line it cannot read (an extra flag before the package, an odd package spec, a file that is not valid JSON) fails the run, so nothing is skipped quietly.
+From a config file it reads only plain launcher lines: `npx [-y] <package>`, `uvx <package>` and `pipx run <package>`. The package is checked, not the version. A remote server URL, or a program started any other way (`docker`, `bunx`, `pnpm dlx`, `node`, `sh -c`, a full path to `npx`), is listed as not checked and does not fail the run by default. Read that limit before you trust a green result. A launcher line it cannot read (an extra flag before the package, an odd package spec) fails the run, so nothing is skipped quietly. So does a config file that is not valid JSON, which includes one with comments: name the files you want read in `config-files`, and keep comments out of them. A config file larger than 1 MB is not read and fails the run.
 
 ## What the result means
 
@@ -61,9 +61,9 @@ Outputs: `verdicts` (JSON), `flagged`, `unverified`, `unchecked`, `could_not_che
 
 ## What leaves your repository
 
-The name of each package it checks is sent to unfragile.ai. Nothing else from your repository is sent.
+The name of each package it checks is sent to unfragile.ai, and your API key if you set one. Nothing else from your repository is sent. The runner also downloads the `@unfragile/mcp-server` package from the npm registry.
 
-It needs Node and npm on the runner, which GitHub's hosted runners have.
+It runs on Linux and macOS runners and needs Node and npm, which GitHub's hosted runners have. It does not run on Windows runners and says so.
 
 ## Licence
 

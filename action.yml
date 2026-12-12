@@ -31,7 +31,7 @@ inputs:
     default: 0.13.3
 outputs:
   verdicts:
-    description: "JSON list of target, verdict and reason."
+    description: "JSON list of target and verdict."
     value: ${{ steps.verify.outputs.verdicts }}
   flagged:
     description: "How many targets were flagged."
