@@ -56,6 +56,7 @@ Outputs: `verdicts` (JSON), `flagged`, `unverified`, `unchecked`, `could_not_che
 - It runs `verify` only. It never runs a command from your config.
 - Each target is checked against a strict name pattern before use and is passed as an argument, never as part of a shell string.
 - Config files are read as JSON, and only from inside the repository.
+- The check runs outside your repository folder and always fetches its package from the public npm registry, so a file in the repository cannot replace it. For the same reason it ignores npm settings in the job's environment.
 - The package is fetched at the exact version above, never "latest". The Action uses no other action.
 - The pass or fail decision rests on the exit code of the check. A reply it cannot read counts as could not check.
 

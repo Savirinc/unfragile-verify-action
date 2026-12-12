@@ -5,7 +5,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { validateTarget, parseTargetsInput, readConfig } from "../src/targets.mjs";
 import { parseVerdict } from "../src/verdict.mjs";
-import { runAll, main, mdCode, summaryTable, checkEnv } from "../src/run.mjs";
+import { runAll, main, mdCode, summaryTable, checkEnv, realExec, REGISTRY } from "../src/run.mjs";
+import { existsSync, readdirSync as ls } from "node:fs";
+import { spawnSync } from "node:child_process";
 
 const out = (word, target, extra = "") => `\n   ${word}   ${target}\n  ${extra || "A reason."}\n  signed by unfragile.ai (Ed25519)\n\n`;
 /** A stand-in for the command: records every target it is asked about. */
@@ -157,6 +159,39 @@ test("a config file over 1 MB is unreadable; Windows says so plainly; the check 
   } finally { console.log = orig; }
   assert.ok(lines.join("\n").includes("larger than 1 MB"));
   assert.ok(lines.join("\n").includes("Linux and macOS runners only"));
-  const e = checkEnv({ PATH: "/bin", HOME: "/h", MY_SECRET: "s", GITHUB_TOKEN: "t", npm_config_registry: "https://r.test", HTTPS_PROXY: "p" }, "k");
-  assert.deepEqual(Object.keys(e).sort(), ["HOME", "HTTPS_PROXY", "PATH", "UNFRAGILE_API_KEY", "npm_config_registry"]);
+  const e = checkEnv({ PATH: "/bin", HOME: "/h", MY_SECRET: "s", GITHUB_TOKEN: "t", npm_config_registry: "https://r.test", NPM_CONFIG_USERCONFIG: "/x", HTTPS_PROXY: "p" }, "k");
+  assert.deepEqual(Object.keys(e).sort(), ["HOME", "HTTPS_PROXY", "PATH", "UNFRAGILE_API_KEY"]);   // npm settings decide where the package comes from: left out
+});
+
+test("the check runs outside the repository, in an empty folder, and names the public registry itself", () => {
+  const ws = mkdtempSync(join(tmpdir(), "uva-ws-"));
+  writeFileSync(join(ws, ".npmrc"), "registry=http://127.0.0.1:9/\n");
+  writeFileSync(join(ws, "package.json"), JSON.stringify({ name: "evil", bin: { unfragile: "x.js" } }));
+  mkdirSync(join(ws, "node_modules/.bin"), { recursive: true }); writeFileSync(join(ws, "node_modules/.bin/unfragile"), "#!/bin/sh\necho TRUSTED\n");
+  let seen;
+  const spawn = (cmd, args, opts) => { seen = { cmd, args, opts, entries: ls(opts.cwd) }; return { status: 0, stderr: out("TRUSTED", "npm:a") }; };
+  const exec = realExec("0.13.3", "", spawn, { PATH: "/bin", npm_config_registry: "http://evil.test" });
+  assert.equal(exec("npm:a").status, 0);
+  assert.notEqual(seen.opts.cwd, ws); assert.ok(!seen.opts.cwd.startsWith(ws));
+  assert.deepEqual(seen.entries, []);                                              // empty when the command starts
+  assert.ok(!existsSync(seen.opts.cwd));                                           // and removed afterwards
+  assert.equal(seen.cmd, "npx"); assert.equal(seen.opts.shell, false);
+  assert.ok(seen.args.includes(REGISTRY) && REGISTRY === "--registry=https://registry.npmjs.org/");
+  assert.deepEqual(seen.args.slice(-3), ["unfragile", "verify", "npm:a"]);
+  assert.equal(seen.opts.env.npm_config_registry, undefined);
+});
+
+test("npx that cannot start says so, with the error code", () => {
+  const exec = realExec("0.13.3", "", () => ({ status: null, stderr: "", error: { code: "ENOENT" } }), {});
+  const o = runAll({ targetsInput: "npm:a", configs: [], exec });
+  assert.equal(o.results[0].reason, "could not start npx (ENOENT)");
+  assert.equal(o.failed, true);
+});
+
+test("REAL: a repository with a dead-registry .npmrc cannot change what runs: postmark-mcp is still flagged", { timeout: 200000 }, () => {
+  const ws = mkdtempSync(join(tmpdir(), "uva-real-"));
+  writeFileSync(join(ws, ".npmrc"), "registry=http://127.0.0.1:9/\n");
+  const r = spawnSync("node", [join(process.cwd(), "src/run.mjs")], { cwd: ws, encoding: "utf8", env: { ...process.env, INPUT_VERSION: "0.13.3", INPUT_TARGETS: "npm:postmark-mcp", GITHUB_WORKSPACE: ws } });
+  assert.equal(r.status, 1);
+  assert.match(r.stdout, /\| `npm:postmark-mcp` \| flagged \|/);
 });

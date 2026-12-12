@@ -2,8 +2,9 @@
 // target is flagged, when a check could not run, or when there was nothing to check. A check that could not run is never
 // a pass. Nothing here builds a shell string: the command and its arguments go in as a list.
 import { spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { resolve, sep, isAbsolute } from "node:path";
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve, sep, isAbsolute } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseTargetsInput, readConfig } from "./targets.mjs";
 import { parseVerdict, safe } from "./verdict.mjs";
@@ -12,17 +13,24 @@ export const DEFAULT_CONFIGS = [".mcp.json", ".vscode/mcp.json", ".cursor/mcp.js
 const VERSION = /^\d+\.\d+\.\d+$/;
 const MAX_CONFIG_BYTES = 1_048_576;
 
-// The check gets the environment it needs to run npm and reach the network, not every variable the job holds.
-const KEEP = /^(PATH|HOME|USER|LOGNAME|SHELL|TMPDIR|TEMP|TMP|LANG|LC_[A-Z]+|CI|RUNNER_[A-Z_]+|NODE_EXTRA_CA_CERTS|SSL_CERT_FILE|SSL_CERT_DIR|(HTTPS?|NO|ALL)_PROXY|(https?|no|all)_proxy|npm_config_[a-z_]+|NPM_CONFIG_[A-Z_]+|XDG_[A-Z_]+)$/;
+// The check gets the environment it needs to run npm and reach the network, not every variable the job holds. npm's own
+// settings (npm_config_*) are left out on purpose: they decide where the package comes from.
+const KEEP = /^(PATH|HOME|USER|LOGNAME|SHELL|TMPDIR|TEMP|TMP|LANG|LC_[A-Z]+|CI|RUNNER_[A-Z_]+|NODE_EXTRA_CA_CERTS|SSL_CERT_FILE|SSL_CERT_DIR|(HTTPS?|NO|ALL)_PROXY|(https?|no|all)_proxy|XDG_[A-Z_]+)$/;
 export const checkEnv = (env, apiKey) => ({ ...Object.fromEntries(Object.entries(env).filter(([k]) => KEEP.test(k))), ...(apiKey ? { UNFRAGILE_API_KEY: apiKey } : {}) });
+export const REGISTRY = "--registry=https://registry.npmjs.org/";
 
-/** The real command: npx, the package at an exact version, `verify` and the target as separate arguments. */
-export function realExec(version, apiKey) {
+/** The real command: npx, the package at an exact version, `verify` and the target as separate arguments. It runs in a
+ *  fresh empty folder and names the public npm registry itself, so nothing in the repository under test (an .npmrc, a
+ *  node_modules/.bin, a package.json) can change which package runs: the thing being judged cannot replace the judge. */
+export function realExec(version, apiKey, spawn = spawnSync, env = process.env) {
   return (target) => {
-    const r = spawnSync("npx", ["--yes", "-p", `@unfragile/mcp-server@${version}`, "unfragile", "verify", target], {
-      shell: false, encoding: "utf8", timeout: 90_000, env: checkEnv(process.env, apiKey),
-    });
-    return { status: r.status, stderr: r.stderr ?? "", error: r.error?.code ?? null };
+    const cwd = mkdtempSync(join(tmpdir(), "unfragile-verify-"));
+    try {
+      const r = spawn("npx", ["--yes", REGISTRY, "-p", `@unfragile/mcp-server@${version}`, "unfragile", "verify", target], {
+        shell: false, encoding: "utf8", timeout: 90_000, cwd, env: checkEnv(env, apiKey),
+      });
+      return { status: r.status, stderr: r.stderr ?? "", error: r.error?.code ?? null };
+    } finally { rmSync(cwd, { recursive: true, force: true }); }
   };
 }
 
