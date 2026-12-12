@@ -31,7 +31,7 @@ From a config file it reads only plain launcher lines: `npx [-y] <package>`, `uv
 
 | Verdict | Meaning |
 | --- | --- |
-| trusted, caution | Checked by Unfragile, with a note on what was found. The run passes. |
+| trusted, caution | Checked by Unfragile. The run passes. |
 | unverified | Not checked yet. The run passes unless `fail-on` is `unverified`. |
 | flagged | A documented problem. The run fails. |
 | could not check | The check did not run (network, timeout, an unreadable reply). The run fails, unless `allow-unverified` is `true`, which makes it a warning. |
