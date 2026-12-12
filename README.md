@@ -68,4 +68,4 @@ It runs on Linux and macOS runners and needs Node and npm, which GitHub's hosted
 
 ## Licence
 
-MIT. Report a security problem to hello@unfragile.ai (see SECURITY.md).
+MIT. Report a security problem to support@unfragile.ai (see SECURITY.md).
